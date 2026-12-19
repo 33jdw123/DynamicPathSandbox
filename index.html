@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DynamicPathSandbox — 动态环境路径规划与重规划沙盒</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="top-header">
+        <div class="brand">
+          <h1>
+            DynamicPathSandbox
+            <span class="badge">Dijkstra · A* · JPS · D* Lite · RRT* + KD-Tree</span>
+          </h1>
+          <p id="scenario-desc">加载预设场景中...</p>
+        </div>
+
+        <div class="header-right">
+          <div class="matchup-pills">
+            <button class="pill-btn" data-matchup="dynamic_replan" title="在教学楼平面图对比 A* 全量重算与 D* Lite 局部增量修复">
+              ⚡ A* vs D* Lite
+            </button>
+            <button class="pill-btn" data-matchup="jps_pruning" title="慢放对比 Dijkstra 盲目扩散与 JPS 跳点剪枝">
+              🚀 Dijkstra vs JPS
+            </button>
+            <button class="pill-btn" data-matchup="discrete_vs_rrt" title="对比离散栅格 D* Lite 与连续空间 RRT*+KD-Tree">
+              🌳 D* Lite vs RRT*
+            </button>
+          </div>
+          <div class="legend">
+            <span class="legend-item"><i class="swatch wall"></i>静态墙</span>
+            <span class="legend-item"><i class="swatch dyn"></i>动态障</span>
+            <span class="legend-item"><i class="swatch inf"></i>膨胀区</span>
+            <span class="legend-item"><i class="swatch hist"></i>历史探索</span>
+            <span class="legend-item"><i class="swatch recent"></i>本轮重算</span>
+            <span class="legend-item"><i class="swatch rrt"></i>RRT* 树</span>
+          </div>
+        </div>
+      </header>
+
+      <section class="toolbar">
+        <div class="tool-group">
+          <span class="tool-label">场景</span>
+          <select id="scenario-select"></select>
+          <label class="file-btn" title="上传黑白户型图或建筑平面图（自动灰度二值化）">
+            🗺️ 导入平面图
+            <input id="floorplan-input" type="file" accept="image/*" />
+          </label>
+        </div>
+
+        <div class="tool-group">
+          <button id="btn-play" class="primary">▶ 播放仿真</button>
+          <button id="btn-step" title="单步前进并触发重规划">⏭ 单步</button>
+          <button id="btn-wave" title="慢放双算法初始节点探索波前 / 采样树生长">🔍 慢放探索</button>
+          <button id="btn-reset">↺ 重新开始</button>
+        </div>
+
+        <div class="tool-group">
+          <span class="tool-label">速度</span>
+          <input id="speed-range" type="range" min="1" max="24" value="8" />
+          <span id="speed-label" class="range-val">8 步/秒</span>
+
+          <span class="tool-label">膨胀半径</span>
+          <input id="inflation-range" type="range" min="0" max="3" value="0" />
+          <span id="inflation-label" class="range-val">0 格</span>
+        </div>
+
+        <div class="tool-group">
+          <span class="tool-label">启发式</span>
+          <select id="heuristic-select">
+            <option value="octile">Octile (8邻域最优)</option>
+            <option value="euclidean">Euclidean (欧氏)</option>
+            <option value="manhattan">Manhattan (曼哈顿)</option>
+          </select>
+          <label class="check-pill" title="启用 h*(1+1e-4) 打破等权平局，收缩搜索面积">
+            <input id="tie-break-check" type="checkbox" />
+            Tie-breaking
+          </label>
+          <label class="check-pill" title="使用 Supercover Bresenham LOS 拉直栅格折线">
+            <input id="smooth-check" type="checkbox" checked />
+            平滑路径
+          </label>
+        </div>
+
+        <div class="tool-group">
+          <span class="tool-label">画笔</span>
+          <button class="tool-btn active" data-tool="dynamic">动态障</button>
+          <button class="tool-btn" data-tool="static">静态墙</button>
+          <button class="tool-btn" data-tool="erase">橡皮</button>
+          <button class="tool-btn" data-tool="start">起点</button>
+          <button class="tool-btn" data-tool="goal">终点</button>
+        </div>
+
+        <div class="tool-group">
+          <button id="btn-bench" class="accent-btn" title="在浏览器内直接运行 5 算法 × 4 场景全量压测">
+            📊 一键压测
+          </button>
+          <button id="btn-export" title="合成双画布与核心指标为高清 PNG 报告插图">
+            📸 导出对比图
+          </button>
+        </div>
+      </section>
+
+      <section class="status-strip">
+        <div id="event-banner" class="event-banner">准备就绪</div>
+        <div id="tick-badge" class="tick-badge">Tick 0</div>
+      </section>
+
+      <main class="arena">
+        <div class="pane">
+          <div class="pane-header">
+            <div class="pane-title">
+              <span class="dot cyan"></span>
+              <span>左侧对照算法</span>
+              <select id="left-algo-select"></select>
+            </div>
+            <span id="left-status" class="status-pill active">路径可行</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-left"></canvas>
+          </div>
+        </div>
+
+        <div class="pane">
+          <div class="pane-header">
+            <div class="pane-title">
+              <span class="dot emerald"></span>
+              <span>右侧对比算法</span>
+              <select id="right-algo-select"></select>
+            </div>
+            <span id="right-status" class="status-pill active">路径可行</span>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="canvas-right"></canvas>
+          </div>
+        </div>
+      </main>
+
+      <section class="dashboard">
+        <div id="left-metrics" class="metric-card"></div>
+        <div class="delta-card">
+          <div id="delta-summary"></div>
+          <div class="sparkline-box">
+            <div class="sparkline-label">
+              <span>各轮重规划扩展节点实时趋势</span>
+              <span class="spark-legend"><i class="sl-l"></i>左 <i class="sl-r"></i>右</span>
+            </div>
+            <canvas id="sparkline-canvas" width="260" height="58"></canvas>
+          </div>
+        </div>
+        <div id="right-metrics" class="metric-card"></div>
+      </section>
+    </div>
+
+    <!-- In-Browser Benchmark Modal -->
+    <div id="bench-modal" class="modal-backdrop" aria-hidden="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <h2>📊 浏览器内置多场景基准压测（5 算法 × 4 场景）</h2>
+            <p>实时在本地运行 Dijkstra / A* / JPS / D* Lite / RRT*+KD-Tree 对比平均单次重规划节点与耗时</p>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-copy-md" class="accent-btn">📋 复制 Markdown 表格</button>
+            <button id="btn-close-modal">✕ 关闭</button>
+          </div>
+        </div>
+        <div id="bench-body" class="modal-body">正在计算基准数据...</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

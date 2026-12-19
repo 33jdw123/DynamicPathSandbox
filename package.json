@@ -1,0 +1,21 @@
+{
+  "name": "dynamic-path-sandbox",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive path planning and dynamic replanning sandbox comparing Dijkstra, A*, JPS, and D* Lite",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "bench": "tsx benchmarks/run_bench.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}
