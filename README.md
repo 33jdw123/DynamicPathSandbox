@@ -1,6 +1,20 @@
 # DynamicPathSandbox — 动态环境下的交互式路径规划与重规划沙盒
 
 > 面向数据结构与算法课程与移动机器人路径规划学习的 **零框架、纯 TypeScript + HTML5 Canvas** 同屏仿真实验室。支持 **Dijkstra、A\*（全量重算）、JPS（跳点搜索）、D\* Lite（增量重规划）与 Informed RRT\* + KD-Tree（连续空间采样）** 五大算法同屏实时竞速、可视化对比、浏览器内置全场景压测与一键高清报告插图导出。
+>
+> **在线演示（GitHub Pages）**：https://33jdw123.github.io/DynamicPathSandbox/
+
+---
+
+## 功能截图展示
+
+| A\* 全量重算 vs. D\* Lite 增量重规划 | 离散栅格（D\* Lite）vs. 连续采样（RRT\* + KD-Tree） |
+| :---: | :---: |
+| ![A* vs D* Lite](./docs/compare_astar_dstar.png) | ![D* Lite vs RRT*](./docs/compare_dstar_rrt.png) |
+
+| 浏览器内置 5 算法压测对比 | Vitest 12/12 自动化对拍通过 |
+| :---: | :---: |
+| ![5 算法压测对比](./docs/benchmark.png) | ![Vitest 测试通过](./docs/tests.png) |
 
 ---
 
@@ -13,11 +27,11 @@
 3. 如何让离散栅格算法同时兼顾 **机器人实体体积（C-Space 障碍物膨胀）** 与 **路径平滑度（Line-of-Sight 拉直）**？
 
 ### 2. 已完成核心功能
-- **四大算法同屏镜像竞速**：左右画布共享同一栅格地图与障碍物变更流，实时对照探索波前（历史探索用冰蓝、**本轮重算新增节点用亮琥珀橙高亮**）、路径最优性与量化加速比。
-- **实时交互式“设障搞破坏”**：支持智能体移动过程中鼠标左键拖动实时画动态障碍/静态墙、右键或 `Shift + 左键` 擦除障碍，以及拖拽调整起终点。
+- **五大算法同屏镜像竞速**：左右画布共享同一栅格地图与障碍物变更流，实时对照探索波前（历史探索用冰蓝、**本轮重算新增节点用亮琥珀橙高亮**）、RRT\* 紫色连续采样树、路径最优性与量化加速比。
+- **实时交互式“设障搞破坏”**：支持智能体移动过程中鼠标左键拖动实时画动态障碍/静态墙、右键或 `Shift + 左键` 擦除障碍，以及拖拽调整起终点；顶部内置 3 组一键「王牌对决」预设。
 - **4 套一键预设剧本 + 建筑平面图导入**：内置 U 型陷阱突发封口、长廊塌方与重开、动态人群穿行大厅、教学楼防火门闭锁 4 个场景，并支持上传任意黑白建筑平面图（提供样例 [`examples/floorplan.png`](examples/floorplan.png)）自动灰度二值化导入。
 - **C-Space 膨胀与路径平滑**：通过多源 BFS 实时计算机器人安全膨胀半径（0–3 格）；采用 Supercover Bresenham 视线检测拉直锯齿折线。
-- **自动化对拍测试与无头基准压测**：内置 `Vitest` 随机对拍套件（5,000 次索引堆对拍 + 100 张随机静态图 + 450 步动态地图逐帧对拍）及 `tsx` 无头压测脚本，一键输出 Markdown 表格与 CSV 数据。
+- **内置量化工具链与自动化对拍**：底部配备实时重规划节点柱状趋势图、浏览器一键 5 算法压测弹窗与 1600×780 高清对比图 PNG 导出；离线提供 `Vitest` 随机对拍（12/12 套件）及 `tsx` 无头基准压测脚本。
 
 ---
 
@@ -32,29 +46,36 @@ DynamicPathSandbox/
 │   │   ├── types.ts         # 统一规划器接口 IPathPlanner、指标与可视化状态定义
 │   │   ├── grid.ts          # 一维扁平化 Uint8Array 栅格、防穿角邻域、多源 BFS 膨胀、RGBA 转栅格
 │   │   ├── heuristics.ts    # Octile / Euclidean / Manhattan 启发式与 Tie-breaking
-│   │   └── heap.ts          # 手写定长数组支撑的索引最小堆 IndexedMinHeap（含 heapOps 计数）
+│   │   ├── heap.ts          # 手写定长数组支撑的索引最小堆 IndexedMinHeap（含 heapOps 计数）
+│   │   └── kdtree.ts        # 2D KD-Tree 最近邻与半径搜索索引（配暴力扫描对拍基线）
 │   ├── algorithms/
 │   │   ├── dijkstra.ts      # Dijkstra（基准与最优性真值 Oracle）
 │   │   ├── astar.ts         # A*（静态与全量重算基线）
 │   │   ├── jps.ts           # 严格防穿角 Jump Point Search（迭代版无递归爆栈风险）
 │   │   ├── dstar_lite.ts    # Koenig & Likhachev (2002) 优化版 D* Lite
+│   │   ├── rrt_star.ts      # Informed RRT* + KD-Tree 连续空间采样与动态重规划
 │   │   ├── smoothing.ts     # Supercover Bresenham 视线检测与 String-Pulling 路径平滑
 │   │   └── index.ts         # 规划器工厂
 │   ├── simulation/
 │   │   ├── scenarios.ts     # 4 个内置动态剧本（无 DOM 依赖，供 UI 与压测共用）
-│   │   └── engine.ts        # 双边镜像同步仿真调度器
+│   │   ├── benchmark.ts     # 5 算法多场景压测引擎（Node CLI 与浏览器弹窗共用）
+│   │   └── engine.ts        # 双边镜像同步仿真调度器与重规划历史记录
 │   ├── ui/
-│   │   ├── renderer.ts      # HiDPI 分层 Canvas 渲染器（离屏缓存静态底图）
+│   │   ├── renderer.ts      # HiDPI 分层 Canvas 渲染器（静态缓存 + RRT* 树 + 轨迹与脉冲动画）
 │   │   ├── floorplan.ts     # 浏览器图片上传解析与最大连通域起终点定位
-│   │   └── controls.ts      # 交互控制、画笔编辑与实时量化仪表盘
+│   │   └── controls.ts      # 交互控制、实时趋势图、浏览器压测弹窗与高清 PNG 导出
 │   ├── main.ts              # 前端入口
 │   └── style.css            # 暗色工程实验室风格样式
 ├── tests/
 │   ├── heap.test.ts         # 索引最小堆 5,000 次随机操作对拍
 │   ├── grid.test.ts         # 防穿角、C-Space 膨胀、RGBA 导入与 Supercover LOS 单元测试
+│   ├── kdtree.test.ts       # 1,500 点 KD-Tree 最近邻/半径对拍与 RRT* 动态/边界测试
 │   └── oracle.test.ts       # 100 静态图 + 15×30 动态步进 Dijkstra 真值对拍与极端边界测试
 ├── benchmarks/
-│   └── run_bench.ts         # 5 场景 × 4 算法无头压测并导出 CSV
+│   └── run_bench.ts         # 5 场景 × 5 算法无头压测并导出 CSV
+├── docs/
+│   ├── report.md            # 课程大作业主报告原文档
+│   └── *.png                # 核心功能对比与测试截图
 ├── examples/
 │   └── floorplan.png        # 示例建筑平面图（可直接点击“导入平面图”上传测试）
 └── .github/workflows/
