@@ -1,5 +1,5 @@
 import { createPlanner } from '../algorithms';
-import { CELL_DYNAMIC, CELL_EMPTY, GridMap } from '../core/grid';
+import { CELL_EMPTY, GridMap } from '../core/grid';
 import type {
   AlgorithmId,
   IPathPlanner,
@@ -7,7 +7,8 @@ import type {
   PlannerOptions,
   PlannerVisualState,
 } from '../core/types';
-import type { PatrolObstacle, ScenarioDefinition } from './scenarios';
+import { PatrolSquad } from './patrols';
+import type { ScenarioDefinition } from './scenarios';
 
 export interface ReplanHistoryPoint {
   tick: number;
@@ -42,14 +43,6 @@ export interface SimulationSnapshot {
   isWaveAnimating: boolean;
 }
 
-interface PatrolRuntime {
-  def: PatrolObstacle;
-  wpIdx: number;
-  x: number;
-  y: number;
-  occupied: number[];
-}
-
 /**
  * Synchronized dual-planner simulation engine.
  * Shares one GridMap and dispatches every scripted, patrol, or user-drawn map mutation
@@ -70,6 +63,8 @@ export class SimulationEngine {
   private leftTrail: number[] = [];
   private rightTrail: number[] = [];
   private replanHistory: ReplanHistoryPoint[] = [];
+  private leftReplansSeen = 0;
+  private rightReplansSeen = 0;
 
   private options: PlannerOptions = {
     heuristic: 'octile',
@@ -77,7 +72,7 @@ export class SimulationEngine {
   };
 
   private tick = 0;
-  private patrols: PatrolRuntime[] = [];
+  private patrols = new PatrolSquad([]);
   private lastEventBanner: string | null = null;
   private waveAnimating = false;
 
@@ -103,63 +98,31 @@ export class SimulationEngine {
   }
 
   private initPatrols(): void {
-    this.patrols = this.scenario.patrols.map((def) => ({
-      def,
-      wpIdx: 0,
-      x: def.waypoints[0][0],
-      y: def.waypoints[0][1],
-      occupied: [],
-    }));
-
-    const initUpdates: Array<[number, number]> = [];
-    for (const p of this.patrols) {
-      this.collectPatrolFootprint(p, initUpdates);
-    }
-    if (initUpdates.length > 0) {
-      this.grid.setCells(initUpdates);
-    }
+    this.patrols = new PatrolSquad(this.scenario.patrols);
+    this.grid.setCells(this.patrols.place(this.grid, this.isReservedCell));
   }
 
-  private collectPatrolFootprint(
-    p: PatrolRuntime,
-    out: Array<[number, number]>
-  ): void {
-    for (const oldIdx of p.occupied) {
-      if (this.grid.rawCells[oldIdx] === CELL_DYNAMIC) {
-        out.push([oldIdx, CELL_EMPTY]);
-      }
-    }
-    p.occupied = [];
-
-    for (let dy = 0; dy < p.def.size; dy++) {
-      for (let dx = 0; dx < p.def.size; dx++) {
-        const cx = p.x + dx;
-        const cy = p.y + dy;
-        if (!this.grid.inBounds(cx, cy)) continue;
-        const idx = this.grid.index(cx, cy);
-        if (
-          idx === this.start ||
-          idx === this.goal ||
-          idx === this.leftAgent ||
-          idx === this.rightAgent
-        ) {
-          continue;
-        }
-        p.occupied.push(idx);
-        out.push([idx, CELL_DYNAMIC]);
-      }
-    }
-  }
+  /** Cells that patrols must leave free */
+  private readonly isReservedCell = (idx: number): boolean =>
+    idx === this.start ||
+    idx === this.goal ||
+    idx === this.leftAgent ||
+    idx === this.rightAgent;
 
   private recordReplanSample(): void {
     const lm = this.leftPlanner.getMetrics();
     const rm = this.rightPlanner.getMetrics();
+    // RRT* keeps its path when a change does not touch it; that side did no work this time
+    const leftRan = lm.replanCount !== this.leftReplansSeen;
+    const rightRan = rm.replanCount !== this.rightReplansSeen;
+    this.leftReplansSeen = lm.replanCount;
+    this.rightReplansSeen = rm.replanCount;
     this.replanHistory.push({
       tick: this.tick,
-      leftExpanded: lm.lastExpandedNodes,
-      rightExpanded: rm.lastExpandedNodes,
-      leftMs: lm.lastReplanMs,
-      rightMs: rm.lastReplanMs,
+      leftExpanded: leftRan ? lm.lastExpandedNodes : 0,
+      rightExpanded: rightRan ? rm.lastExpandedNodes : 0,
+      leftMs: leftRan ? lm.lastReplanMs : 0,
+      rightMs: rightRan ? rm.lastReplanMs : 0,
     });
     if (this.replanHistory.length > 28) {
       this.replanHistory.shift();
@@ -173,6 +136,8 @@ export class SimulationEngine {
     this.leftPlanner.init(this.grid, this.leftAgent, this.goal, this.options);
     this.rightPlanner.init(this.grid, this.rightAgent, this.goal, this.options);
     this.replanHistory = [];
+    this.leftReplansSeen = 0;
+    this.rightReplansSeen = 0;
 
     if (solveImmediately) {
       this.leftPlanner.solve();
@@ -237,27 +202,34 @@ export class SimulationEngine {
   }
 
   applyUserCellEdit(x: number, y: number, cellState: number): boolean {
-    if (!this.grid || !this.grid.inBounds(x, y)) return false;
-    const idx = this.grid.index(x, y);
-    if (
-      idx === this.start ||
-      idx === this.goal ||
-      idx === this.leftAgent ||
-      idx === this.rightAgent
-    ) {
-      return false;
+    return this.applyUserCellEdits([[x, y]], cellState);
+  }
+
+  /** Applies one brush stroke segment as a single map change, i.e. a single replan per side. */
+  applyUserCellEdits(
+    cells: ReadonlyArray<readonly [number, number]>,
+    cellState: number
+  ): boolean {
+    if (!this.grid) return false;
+    const updates: Array<[number, number]> = [];
+    for (const [x, y] of cells) {
+      if (!this.grid.inBounds(x, y)) continue;
+      const idx = this.grid.index(x, y);
+      if (!this.isReservedCell(idx)) updates.push([idx, cellState]);
     }
-    const changed = this.grid.setCell(idx, cellState);
+    const changed = this.grid.setCells(updates);
     if (changed.length === 0) return false;
 
     this.waveAnimating = false;
     this.leftPlanner.onCellsChanged(changed, this.leftAgent);
     this.rightPlanner.onCellsChanged(changed, this.rightAgent);
     this.recordReplanSample();
+    const last = updates[updates.length - 1][0];
+    const where = `(${this.grid.xOf(last)}, ${this.grid.yOf(last)})`;
     this.lastEventBanner =
       cellState === CELL_EMPTY
-        ? `🧹 已擦除 (${x}, ${y}) 处障碍并触发双边实时重规划`
-        : `🧱 已在 (${x}, ${y}) 添加障碍并触发双边实时重规划`;
+        ? `🧹 已擦除 ${where} 处障碍并触发双边实时重规划`
+        : `🧱 已在 ${where} 添加障碍并触发双边实时重规划`;
     return true;
   }
 
@@ -333,19 +305,10 @@ export class SimulationEngine {
       }
     }
 
-    for (const p of this.patrols) {
-      if (this.tick % p.def.period !== 0) continue;
-      const target = p.def.waypoints[p.wpIdx];
-      if (p.x === target[0] && p.y === target[1]) {
-        p.wpIdx = (p.wpIdx + 1) % p.def.waypoints.length;
-      }
-      const nextWp = p.def.waypoints[p.wpIdx];
-      p.x += Math.sign(nextWp[0] - p.x);
-      p.y += Math.sign(nextWp[1] - p.y);
-      this.collectPatrolFootprint(p, updates);
-    }
-
-    const changed = updates.length > 0 ? this.grid.setCells(updates) : [];
+    const changed = this.grid.setCells(updates);
+    changed.push(
+      ...this.grid.setCells(this.patrols.advance(this.grid, this.tick, this.isReservedCell))
+    );
 
     this.leftPlanner.onCellsChanged(changed, this.leftAgent);
     this.rightPlanner.onCellsChanged(changed, this.rightAgent);

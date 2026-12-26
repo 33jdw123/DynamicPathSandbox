@@ -211,7 +211,13 @@ export class JPSPlanner implements IPathPlanner {
   }
 
   onCellsChanged(changedCells: number[], currentStart: number): boolean {
+    const startMoved = currentStart !== this.start;
     this.start = currentStart;
+
+    // Same map, same start, already proven unreachable: searching again cannot help
+    if (changedCells.length === 0 && this.finished && !this.pathFound && !startMoved) {
+      return false;
+    }
 
     if (changedCells.length === 0 && this.finished && this.pathFound) {
       const idxInPath = this.path.indexOf(currentStart);

@@ -210,7 +210,13 @@ export class AStarPlanner implements IPathPlanner {
   }
 
   onCellsChanged(changedCells: number[], currentStart: number): boolean {
+    const startMoved = currentStart !== this.start;
     this.start = currentStart;
+
+    // Same map, same start, already proven unreachable: searching again cannot help
+    if (changedCells.length === 0 && this.finished && !this.pathFound && !startMoved) {
+      return false;
+    }
 
     if (changedCells.length === 0 && this.finished && this.pathFound) {
       // Agent simply advanced along an unchanged map: slice existing path if valid

@@ -87,7 +87,12 @@ export class DStarLitePlanner implements IPathPlanner {
       heuristic: options?.heuristic ?? 'octile',
       tieBreaking: options?.tieBreaking ?? false,
     };
-    this.hFn = getHeuristicFn(this.options.heuristic, this.options.tieBreaking);
+    // D* Lite is only correct with a consistent heuristic. Manhattan and the (1 + 1e-4)
+    // tie-breaking scale both overestimate 8-connected distances, which leaves stale
+    // g-values on the path and makes solvable maps look like NO_PATH, so neither is used.
+    this.hFn = getHeuristicFn(
+      this.options.heuristic === 'manhattan' ? 'octile' : this.options.heuristic
+    );
 
     const n = grid.size;
     this.g = new Float64Array(n).fill(Infinity);
@@ -278,11 +283,15 @@ export class DStarLitePlanner implements IPathPlanner {
       }
     }
 
-    this.roundElapsedMs += performance.now() - t0;
-
     if (!this.needsMoreWork()) {
       this.finished = true;
       this.extractPath();
+    }
+
+    // Path extraction is part of the replan cost, as it is for A* and JPS
+    this.roundElapsedMs += performance.now() - t0;
+
+    if (this.finished) {
       this.finalizeRound();
     }
 
@@ -298,14 +307,6 @@ export class DStarLitePlanner implements IPathPlanner {
   onCellsChanged(changedCells: number[], currentStart: number): boolean {
     const t0 = performance.now();
 
-    // Demote previous round's recent expansions to historical shading
-    const states = this.cellStates;
-    for (let i = 0; i < states.length; i++) {
-      if (states[i] === VIS_RECENT) {
-        states[i] = VIS_HISTORY;
-      }
-    }
-
     const startMoved = currentStart !== this.start;
     if (startMoved) {
       this.start = currentStart;
@@ -313,22 +314,23 @@ export class DStarLitePlanner implements IPathPlanner {
 
     if (changedCells.length === 0) {
       // No obstacles changed: simply re-extract path from updated start using existing g-table!
-      this.roundStartOps = this.open.ops;
-      this.roundExpanded = 0;
-      this.roundElapsedMs = 0;
-
       if (this.needsMoreWork()) {
+        this.demoteRecentCells();
+        this.roundStartOps = this.open.ops;
+        this.roundExpanded = 0;
+        this.roundElapsedMs = 0;
         this.km += this.heuristic(this.sLast, this.start);
         this.sLast = this.start;
         this.finished = false;
         return this.solve();
       }
 
+      // Not a replan: keep the metrics of the last real one, like the other planners do
       this.extractPath();
-      this.roundElapsedMs = performance.now() - t0;
-      this.finalizeRound();
       return this.pathFound;
     }
+
+    this.demoteRecentCells();
 
     // Update km only when map changes occur after agent movement (Koenig & Likhachev Fig. 4)
     if (this.sLast !== this.start) {
@@ -377,6 +379,16 @@ export class DStarLitePlanner implements IPathPlanner {
     this.roundElapsedMs += performance.now() - t0;
     this.finished = false;
     return this.solve();
+  }
+
+  /** Demotes the previous round's recent expansions to historical shading. */
+  private demoteRecentCells(): void {
+    const states = this.cellStates;
+    for (let i = 0; i < states.length; i++) {
+      if (states[i] === VIS_RECENT) {
+        states[i] = VIS_HISTORY;
+      }
+    }
   }
 
   private extractPath(): void {

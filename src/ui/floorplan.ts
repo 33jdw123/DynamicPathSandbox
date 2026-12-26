@@ -12,13 +12,15 @@ export async function importFloorplanImage(
   threshold = 160
 ): Promise<ScenarioDefinition> {
   const bitmap = await createImageBitmap(file);
-  const aspect = bitmap.height / bitmap.width;
+  // Copy the size now: an ImageBitmap reports 0x0 once close() has been called
+  const { width, height } = bitmap;
+  const aspect = height / width;
   const cols = Math.max(24, Math.min(120, targetCols));
   const rows = Math.max(20, Math.min(90, Math.round(cols * aspect)));
 
   const offscreen = document.createElement('canvas');
-  offscreen.width = bitmap.width;
-  offscreen.height = bitmap.height;
+  offscreen.width = width;
+  offscreen.height = height;
   const ctx = offscreen.getContext('2d');
   if (!ctx) {
     bitmap.close();
@@ -27,15 +29,15 @@ export async function importFloorplanImage(
 
   // Paint white backdrop first so transparent PNG regions are treated as walkable
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, bitmap.width, bitmap.height);
+  ctx.fillRect(0, 0, width, height);
   ctx.drawImage(bitmap, 0, 0);
-  const imgData = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  const imgData = ctx.getImageData(0, 0, width, height);
   bitmap.close();
 
   const grid = GridMap.fromRGBA(
     imgData.data,
-    bitmap.width,
-    bitmap.height,
+    width,
+    height,
     cols,
     rows,
     threshold,
