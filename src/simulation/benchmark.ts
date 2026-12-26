@@ -1,6 +1,7 @@
 import { createPlanner } from '../algorithms';
-import { CELL_DYNAMIC, CELL_EMPTY, GridMap } from '../core/grid';
+import { CELL_DYNAMIC, GridMap } from '../core/grid';
 import type { AlgorithmId } from '../core/types';
+import { PatrolSquad } from './patrols';
 import {
   buildCorridorCollapseScenario,
   buildDynamicCrowdScenario,
@@ -20,6 +21,7 @@ export interface BenchRow {
   avgReplanExpanded: number;
   totalExpanded: number;
   totalHeapOps: number;
+  /** Path still ahead of the agent when the run stops, not the whole trip */
   finalPathLen: number;
 }
 
@@ -62,31 +64,7 @@ export function runScenarioBenchmark(
   const initialMs = initMetrics.lastReplanMs;
   const initialExpanded = initMetrics.lastExpandedNodes;
 
-  const patrolState = scenario.patrols.map((p) => ({
-    def: p,
-    wpIdx: 0,
-    x: p.waypoints[0][0],
-    y: p.waypoints[0][1],
-    occupied: [] as number[],
-  }));
-
-  const placePatrol = (ps: (typeof patrolState)[number]): Array<[number, number]> => {
-    const out: Array<[number, number]> = [];
-    for (const c of ps.occupied) out.push([c, CELL_EMPTY]);
-    ps.occupied = [];
-    for (let dy = 0; dy < ps.def.size; dy++) {
-      for (let dx = 0; dx < ps.def.size; dx++) {
-        const cx = ps.x + dx;
-        const cy = ps.y + dy;
-        if (grid.inBounds(cx, cy)) {
-          const idx = grid.index(cx, cy);
-          ps.occupied.push(idx);
-          out.push([idx, CELL_DYNAMIC]);
-        }
-      }
-    }
-    return out;
-  };
+  const patrols = new PatrolSquad(scenario.patrols);
 
   let agentPos = scenario.start;
   let replanEvents = 0;
@@ -112,30 +90,23 @@ export function runScenarioBenchmark(
       }
     }
 
-    for (const ps of patrolState) {
-      if (tick % ps.def.period !== 0) continue;
-      const target = ps.def.waypoints[ps.wpIdx];
-      if (ps.x === target[0] && ps.y === target[1]) {
-        ps.wpIdx = (ps.wpIdx + 1) % ps.def.waypoints.length;
-      }
-      const nextWp = ps.def.waypoints[ps.wpIdx];
-      ps.x += Math.sign(nextWp[0] - ps.x);
-      ps.y += Math.sign(nextWp[1] - ps.y);
-
-      const patrolUpdates = placePatrol(ps).filter(
-        ([idx]) => idx !== agentPos && idx !== scenario.goal
-      );
-      updates.push(...patrolUpdates);
-    }
-
-    const changed = updates.length > 0 ? grid.setCells(updates) : [];
+    const changed = grid.setCells(updates);
+    changed.push(
+      ...grid.setCells(
+        patrols.advance(grid, tick, (idx) => idx === agentPos || idx === scenario.goal)
+      )
+    );
+    const replansBefore = planner.getMetrics().replanCount;
     planner.onCellsChanged(changed, agentPos);
 
     if (changed.length > 0) {
       const m = planner.getMetrics();
       replanEvents++;
-      replanMsSum += m.lastReplanMs;
-      replanExpandedSum += m.lastExpandedNodes;
+      // RRT* may keep its path untouched, in which case this change cost nothing
+      if (m.replanCount !== replansBefore) {
+        replanMsSum += m.lastReplanMs;
+        replanExpandedSum += m.lastExpandedNodes;
+      }
     }
 
     if (agentPos === scenario.goal) break;

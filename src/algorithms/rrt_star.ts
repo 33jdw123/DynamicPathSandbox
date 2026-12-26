@@ -52,6 +52,8 @@ export class RRTStarPlanner implements IPathPlanner {
 
   private cellStates!: Uint8Array;
   private path: number[] = [];
+  /** For each cell of `path`, the index of the continuousPath segment it came from */
+  private pathSegment: number[] = [];
   private continuousPath = new Float32Array(0);
   private treeEdges = new Float32Array(0);
 
@@ -148,7 +150,8 @@ export class RRTStarPlanner implements IPathPlanner {
       this.bestGoalCost = 0;
       this.pathFound = true;
       this.finished = true;
-      this.rebuildArtifacts();
+      this.extractPath();
+      this.packTreeEdges();
       this.finalizeRound();
       return;
     }
@@ -405,13 +408,14 @@ export class RRTStarPlanner implements IPathPlanner {
       }
     }
 
-    this.roundElapsedMs += performance.now() - t0;
-
     if (this.samplesDrawn >= this.maxSamples) {
       this.finished = true;
     }
 
-    this.rebuildArtifacts();
+    // Path extraction is part of the replan cost; packing tree edges is only for drawing
+    this.extractPath();
+    this.roundElapsedMs += performance.now() - t0;
+    this.packTreeEdges();
 
     if (this.finished) {
       this.finalizeRound();
@@ -429,21 +433,21 @@ export class RRTStarPlanner implements IPathPlanner {
   onCellsChanged(changedCells: number[], currentStart: number): boolean {
     this.start = currentStart;
 
-    if (changedCells.length === 0 && this.finished && this.pathFound) {
-      const idxInPath = this.path.indexOf(currentStart);
-      if (idxInPath !== -1) {
-        this.path = this.path.slice(idxInPath);
-        return true;
-      }
+    const idxInPath = this.pathFound ? this.path.indexOf(currentStart) : -1;
+    if (idxInPath !== -1) {
+      this.trimPathTo(idxInPath);
+      if (changedCells.length === 0 && this.finished) return true;
     }
 
     // Check if existing continuous path is still completely collision-free when obstacles changed
     if (
       changedCells.length > 0 &&
-      this.pathFound &&
+      this.finished &&
+      idxInPath !== -1 &&
       this.continuousPath.length >= 4
     ) {
-      let blocked = false;
+      // The rasterized cells may cut a corner that the continuous line itself clears
+      let blocked = !Number.isFinite(this.grid.computePathCost(this.path));
       for (let i = 0; i < changedCells.length; i++) {
         // If any obstacle was REMOVED, replan to discover shorter routes;
         // if added, check whether it intersects our continuous path!
@@ -467,21 +471,43 @@ export class RRTStarPlanner implements IPathPlanner {
           }
         }
       }
-      if (!blocked) {
-        const idxInPath = this.path.indexOf(currentStart);
-        if (idxInPath !== -1) {
-          this.path = this.path.slice(idxInPath);
-          return true;
-        }
-      }
+      if (!blocked) return true;
     }
 
     this.prepareSearchRound(true);
     return this.solve();
   }
 
-  private rebuildArtifacts(): void {
-    // 1. Pack tree edges for live Canvas rendering
+  /**
+   * Drops the part of the path the agent has already travelled, so that the reported
+   * length and the collision check only cover what is still ahead.
+   */
+  private trimPathTo(idxInPath: number): void {
+    if (idxInPath === 0) return;
+    const seg = this.pathSegment[idxInPath];
+    const c = this.continuousPath;
+    const x0 = c[seg * 2];
+    const y0 = c[seg * 2 + 1];
+    const dx = c[seg * 2 + 2] - x0;
+    const dy = c[seg * 2 + 3] - y0;
+    const cell = this.path[idxInPath];
+
+    // Restart from the point of the current segment closest to the agent's cell centre
+    const lenSq = dx * dx + dy * dy;
+    const along =
+      (this.grid.xOf(cell) + 0.5 - x0) * dx + (this.grid.yOf(cell) + 0.5 - y0) * dy;
+    const t = lenSq > 0 ? Math.max(0, Math.min(1, along / lenSq)) : 1;
+
+    const rest = c.slice(seg * 2);
+    rest[0] = x0 + dx * t;
+    rest[1] = y0 + dy * t;
+    this.continuousPath = rest;
+    this.path = this.path.slice(idxInPath);
+    this.pathSegment = this.pathSegment.slice(idxInPath).map((s) => s - seg);
+  }
+
+  /** Packs tree edges for live Canvas rendering. */
+  private packTreeEdges(): void {
     const edgeCount = Math.max(0, this.nodeX.length - 1);
     const edges = new Float32Array(edgeCount * 4);
     let ePtr = 0;
@@ -494,11 +520,14 @@ export class RRTStarPlanner implements IPathPlanner {
       edges[ePtr++] = this.nodeY[i];
     }
     this.treeEdges = edges.subarray(0, ePtr);
+  }
 
-    // 2. Extract best continuous path and project onto walkable grid cells for agent movement
+  /** Extracts the best continuous path and projects it onto walkable grid cells for agent movement. */
+  private extractPath(): void {
     if (!this.pathFound || this.bestGoalNode === -1) {
       this.continuousPath = new Float32Array(0);
       this.path = [];
+      this.pathSegment = [];
       return;
     }
 
@@ -551,6 +580,12 @@ export class RRTStarPlanner implements IPathPlanner {
   private rasterizeContinuousPath(cPath: Float32Array): number[] {
     if (cPath.length < 2) return [];
     const cells: number[] = [this.start];
+    const segments: number[] = [0];
+    const push = (cell: number, segment: number): void => {
+      cells.push(cell);
+      segments.push(segment);
+    };
+    this.pathSegment = segments;
 
     for (let i = 0; i < cPath.length - 2; i += 2) {
       const x0 = cPath[i];
@@ -572,17 +607,17 @@ export class RRTStarPlanner implements IPathPlanner {
           const ly = this.grid.yOf(last);
           if (Math.abs(cx - lx) === 1 && Math.abs(cy - ly) === 1) {
             if (!this.grid.isWalkableXY(cx, ly) || !this.grid.isWalkableXY(lx, cy)) {
-              if (this.grid.isWalkableXY(cx, ly)) cells.push(this.grid.index(cx, ly));
-              else if (this.grid.isWalkableXY(lx, cy)) cells.push(this.grid.index(lx, cy));
+              if (this.grid.isWalkableXY(cx, ly)) push(this.grid.index(cx, ly), i / 2);
+              else if (this.grid.isWalkableXY(lx, cy)) push(this.grid.index(lx, cy), i / 2);
             }
           }
-          cells.push(idx);
+          push(idx, i / 2);
         }
       }
     }
 
     if (cells[cells.length - 1] !== this.goal && hasLineOfSight(this.grid, cells[cells.length - 1], this.goal)) {
-      cells.push(this.goal);
+      push(this.goal, Math.max(0, cPath.length / 2 - 2));
     }
     return cells;
   }

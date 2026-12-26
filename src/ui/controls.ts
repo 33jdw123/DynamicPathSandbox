@@ -1,10 +1,12 @@
 import { ALGORITHM_LIST } from '../algorithms';
 import { CELL_DYNAMIC, CELL_EMPTY, CELL_STATIC } from '../core/grid';
+import { lineCells } from '../core/line';
 import type { AlgorithmId, HeuristicType } from '../core/types';
 import { runAllBenchmarks, type BenchRow } from '../simulation/benchmark';
 import {
   SimulationEngine,
   type ReplanHistoryPoint,
+  type SideSnapshot,
   type SimulationSnapshot,
 } from '../simulation/engine';
 import {
@@ -33,6 +35,7 @@ export class SandboxController {
 
   private isPointerDown = false;
   private activeEraseModifier = false;
+  private lastBrushCell: [number, number] | null = null;
   private hoverCell: [number, number] | null = null;
 
   private lastFrameTime = 0;
@@ -223,6 +226,8 @@ export class SandboxController {
         const custom = await importFloorplanImage(file, 80, 160);
         this.currentScenarioId = 'custom_floorplan';
         this.customScenario = custom;
+        // Clear the dropdown, otherwise re-picking the scenario it still shows fires no event
+        this.scenarioSelect.selectedIndex = -1;
         this.engine.loadScenario(custom, this.inflationRadius);
         this.leftRenderer.invalidateStaticCache();
         this.rightRenderer.invalidateStaticCache();
@@ -237,9 +242,12 @@ export class SandboxController {
     this.bindCanvasPointer(this.el<HTMLCanvasElement>('canvas-left'), this.leftRenderer);
     this.bindCanvasPointer(this.el<HTMLCanvasElement>('canvas-right'), this.rightRenderer);
 
-    window.addEventListener('pointerup', () => {
+    const endStroke = (): void => {
       this.isPointerDown = false;
-    });
+      this.lastBrushCell = null;
+    };
+    window.addEventListener('pointerup', endStroke);
+    window.addEventListener('pointercancel', endStroke);
 
     window.addEventListener('resize', () => {
       this.renderCanvasOnly();
@@ -284,8 +292,10 @@ export class SandboxController {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.button !== 2) return;
       const cell = renderer.clientToGrid(e.clientX, e.clientY);
       if (!cell) return;
+      this.lastBrushCell = null;
       this.isPointerDown = true;
       this.activeEraseModifier = e.button === 2 || e.shiftKey;
       this.hoverCell = cell;
@@ -295,19 +305,27 @@ export class SandboxController {
     canvas.addEventListener('pointermove', (e) => {
       const cell = renderer.clientToGrid(e.clientX, e.clientY);
       this.hoverCell = cell;
-      if (this.isPointerDown && cell) {
+      if (!cell) {
+        this.lastBrushCell = null;
+      } else if (this.isPointerDown) {
         this.applyBrushAt(cell[0], cell[1]);
       }
     });
 
     canvas.addEventListener('pointerleave', () => {
       this.hoverCell = null;
+      this.lastBrushCell = null;
     });
   }
 
   private applyBrushAt(x: number, y: number): void {
+    // Pointer events are sparse on fast drags: fill in every cell since the previous one
+    const [fromX, fromY] = this.lastBrushCell ?? [x, y];
+    this.lastBrushCell = [x, y];
+    const cells = lineCells(fromX, fromY, x, y);
+
     if (this.activeEraseModifier || this.brushTool === 'erase') {
-      if (this.engine.applyUserCellEdit(x, y, CELL_EMPTY)) {
+      if (this.engine.applyUserCellEdits(cells, CELL_EMPTY)) {
         this.renderAndSync();
       }
       return;
@@ -324,7 +342,7 @@ export class SandboxController {
     }
 
     const state = this.brushTool === 'static' ? CELL_STATIC : CELL_DYNAMIC;
-    if (this.engine.applyUserCellEdit(x, y, state)) {
+    if (this.engine.applyUserCellEdits(cells, state)) {
       this.renderAndSync();
     }
   }
@@ -476,12 +494,8 @@ export class SandboxController {
       snap.lastEventBanner ??
       '💡 提示：试试右上角 3 组「王牌对决」一键预设，或左键在画布上实时画墙触发双边重规划！';
 
-    this.updateStatusPill(this.leftStatus, snap.left.reachedGoal, snap.left.metrics.pathFound);
-    this.updateStatusPill(
-      this.rightStatus,
-      snap.right.reachedGoal,
-      snap.right.metrics.pathFound
-    );
+    this.updateStatusPill(this.leftStatus, snap.left);
+    this.updateStatusPill(this.rightStatus, snap.right);
 
     this.leftMetricsEl.innerHTML = this.formatMetricsHtml(
       snap.left.algorithmName,
@@ -497,19 +511,17 @@ export class SandboxController {
     this.syncPlayButton();
   }
 
-  private updateStatusPill(
-    el: HTMLElement,
-    reached: boolean,
-    found: boolean
-  ): void {
-    if (reached) {
+  private updateStatusPill(el: HTMLElement, side: SideSnapshot): void {
+    if (side.reachedGoal) {
       el.textContent = '已抵达目标';
       el.className = 'status-pill ok';
-    } else if (found) {
+    } else if (side.metrics.pathFound) {
       el.textContent = '路径可行';
       el.className = 'status-pill active';
     } else {
-      el.textContent = '无解 NO_PATH';
+      // Running out of samples does not prove that no path exists
+      el.textContent =
+        side.algorithmId === 'rrt_star' ? '采样未找到路径' : '无解 NO_PATH';
       el.className = 'status-pill err';
     }
   }
@@ -686,7 +698,7 @@ export class SandboxController {
             <th>均次重算节点</th>
             <th>累计扩展节点对比</th>
             <th>堆操作 / KD访问</th>
-            <th>路径长度</th>
+            <th>剩余路径</th>
           </tr>
         </thead>
         <tbody>${bodyHtml}</tbody>
@@ -697,7 +709,7 @@ export class SandboxController {
   private copyBenchmarkMarkdown(): void {
     if (this.lastBenchRows.length === 0) return;
     const lines = [
-      '| 场景 | 尺寸 | 算法 | 首次耗时(ms) | 均次重算(ms) | 均次重算节点 | 累计扩展节点 | 操作/访问次数 | 路径长度 |',
+      '| 场景 | 尺寸 | 算法 | 首次耗时(ms) | 均次重算(ms) | 均次重算节点 | 累计扩展节点 | 操作/访问次数 | 剩余路径 |',
       '| :--- | :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |',
       ...this.lastBenchRows.map(
         (r) =>
@@ -763,7 +775,11 @@ export class SandboxController {
       ctx.fillStyle = accent;
       ctx.font = 'bold 18px "Segoe UI", "PingFang SC", sans-serif';
       ctx.fillText(title, x + 14, y + 28);
-      ctx.drawImage(src, x + 8, y + 40, w - 16, h - 48);
+      // Fit inside the frame without stretching
+      const scale = Math.min((w - 16) / src.width, (h - 48) / src.height);
+      const dw = src.width * scale;
+      const dh = src.height * scale;
+      ctx.drawImage(src, x + (w - dw) / 2, y + 40 + (h - 48 - dh) / 2, dw, dh);
     };
 
     drawFramed(leftC, 32, 96, 756, 510, `LEFT: ${snap.left.algorithmName}`, '#22d3ee');

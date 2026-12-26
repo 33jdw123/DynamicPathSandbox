@@ -46,6 +46,7 @@ DynamicPathSandbox/
 │   │   ├── types.ts         # 统一规划器接口 IPathPlanner、指标与可视化状态定义
 │   │   ├── grid.ts          # 一维扁平化 Uint8Array 栅格、防穿角邻域、多源 BFS 膨胀、RGBA 转栅格
 │   │   ├── heuristics.ts    # Octile / Euclidean / Manhattan 启发式与 Tie-breaking
+│   │   ├── line.ts          # 画笔拖动时两次鼠标事件之间的补线
 │   │   ├── heap.ts          # 手写定长数组支撑的索引最小堆 IndexedMinHeap（含 heapOps 计数）
 │   │   └── kdtree.ts        # 2D KD-Tree 最近邻与半径搜索索引（配暴力扫描对拍基线）
 │   ├── algorithms/
@@ -58,6 +59,7 @@ DynamicPathSandbox/
 │   │   └── index.ts         # 规划器工厂
 │   ├── simulation/
 │   │   ├── scenarios.ts     # 4 个内置动态剧本（无 DOM 依赖，供 UI 与压测共用）
+│   │   ├── patrols.ts       # 巡逻障碍的移动与占格（引擎与压测共用）
 │   │   ├── benchmark.ts     # 5 算法多场景压测引擎（Node CLI 与浏览器弹窗共用）
 │   │   └── engine.ts        # 双边镜像同步仿真调度器与重规划历史记录
 │   ├── ui/
@@ -70,6 +72,7 @@ DynamicPathSandbox/
 │   ├── heap.test.ts         # 索引最小堆 5,000 次随机操作对拍
 │   ├── grid.test.ts         # 防穿角、C-Space 膨胀、RGBA 导入与 Supercover LOS 单元测试
 │   ├── kdtree.test.ts       # 1,500 点 KD-Tree 最近邻/半径对拍与 RRT* 动态/边界测试
+│   ├── regression.test.ts   # 启发式选项、面板指标、巡逻障碍、画笔与平面图导入的回归测试
 │   └── oracle.test.ts       # 100 静态图 + 15×30 动态步进 Dijkstra 真值对拍与极端边界测试
 ├── benchmarks/
 │   └── run_bench.ts         # 5 场景 × 5 算法无头压测并导出 CSV
@@ -89,7 +92,7 @@ DynamicPathSandbox/
 ### 1. 内存与图建模优化（`src/core/grid.ts`）
 - **一维扁平化存储**：所有节点以整数下标 `idx = y * width + x` 传递，地图状态、访问标记、代价表全部采用 `Uint8Array` / `Int32Array` / `Float64Array`，彻底消除字符串坐标键和热路径对象 GC。
 - **严格防穿角（No Corner-Cutting）对称边权**：对角步 `(x, y) → (x+dx, y+dy)` 仅当目标格及两侧正交格 `(x+dx, y)`、`(x, y+dy)` 均无障碍时才允许通行（代价 $\sqrt{2}$），保证图边权严格对称 $c(u, v) = c(v, u)$。
-- **C-Space 障碍物膨胀**：采用定长循环队列执行多源 BFS 计算每个格子到最近原始障碍的切比雪夫距离，并在障碍更新或滑块拖动时精确返回**有效可通行状态发生翻转的格子列表**，保证 D\* Lite 在开启膨胀半径时依然零失步。
+- **C-Space 障碍物膨胀**：采用定长数组队列执行多源 BFS 计算每个格子到最近原始障碍的切比雪夫距离，并在障碍更新或滑块拖动时精确返回**有效可通行状态发生翻转的格子列表**，保证 D\* Lite 在开启膨胀半径时依然零失步。
 
 ### 2. 手写索引最小堆（`src/core/heap.ts`）
 D\* Lite 在增量修复过程中需要高频对已在队列中的节点执行 `updateKey` 和 `remove`。标准二叉堆无法在 $O(\log V)$ 内定位任意元素，因此手写定长数组 `heap: Int32Array` + 反向位置索引 `pos: Int32Array`：
@@ -97,15 +100,15 @@ D\* Lite 在增量修复过程中需要高频对已在队列中的节点执行 `
 - `contains(id)` / `peek()`：严格 $O(1)$
 - 内置 `ops` 计数器，直接量化每次规划的底层堆操作开销。
 
-### 3. 四大算法对比与关键实现细节
+### 3. 五大算法对比与关键实现细节
 
 | 算法 | 搜索方向 | 动态变化策略 | 理论单次最坏复杂度 | 核心设计要点 |
 | :--- | :---: | :---: | :---: | :--- |
 | **Dijkstra** | 起点 → 终点 | 全量重算 | $O((V + E)\log V)$ | 无启发式 $h=0$，保证绝对最短路，用作自动化对拍真值 Oracle |
 | **A\*** | 起点 → 终点 | 全量重算 | $O((V + E)\log V)$ | 默认采用 8 邻域最优一致启发式 Octile：$h = \max(\Delta x, \Delta y) + (\sqrt{2}-1)\min(\Delta x, \Delta y)$ |
 | **JPS** | 起点 → 终点 | 全量重算 | 最坏 $O((V+E)\log V)$，开放地形常少 1–2 个量级 | 严格匹配**防穿角规则**的强迫邻居判定：正交前进时检查 `(x-dx, y±1)` 被挡且 `(x, y±1)` 可通行；对角步无强迫邻居，仅由正交子跳跃触发跳点 |
-| **D\* Lite** | **终点 → 起点** | **局部增量修复** | 每次仅扩展局部不一致节点 $O(K\log V)$ | 维护双代价 `g(s)` 与一步前瞻 `rhs(s)`、偏移量 `km` 及字典序二元组键值；使用 `EPS = 1e-9` 浮点容差防止 $\sqrt{2}$ 累加误差导致震荡死循环 |
-| **Informed RRT\* + KD-Tree** | 连续空间随机采样 | 碰撞检测 + 局部重采样 | 每采样 $O(\log N)$ 最近邻与半径搜索 | 采用自研 **2D KD-Tree** 加速 `nearest` 与 `radiusSearch`；找到初解后自动切换为 **Informed 椭圆采样** 加速向任意角连续最优路径收敛，突破 8 邻域离散角度限制 |
+| **D\* Lite** | **终点 → 起点** | **局部增量修复** | 每次仅扩展局部不一致节点 $O(K\log V)$ | 维护双代价 `g(s)` 与一步前瞻 `rhs(s)`、偏移量 `km` 及字典序二元组键值；使用 `EPS = 1e-9` 浮点容差防止 $\sqrt{2}$ 累加误差导致震荡死循环。D\* Lite 要求启发式一致，因此界面选 Manhattan 或 Tie-breaking 时它仍按不放大的一致启发式计算 |
+| **Informed RRT\* + KD-Tree** | 连续空间随机采样 | 仅当剩余路径被挡住或有障碍移除时，整棵树从头重采样 | 每采样 $O(\log N)$ 最近邻与半径搜索 | 采用自研 **2D KD-Tree** 加速 `nearest` 与 `radiusSearch`；找到初解后自动切换为 **Informed 椭圆采样** 加速向任意角连续最优路径收敛，突破 8 邻域离散角度限制 |
 
 > **关键防坑设计**：在严格防穿角网格中，一个格子 `c` 发生障碍翻转不仅影响与 `c` 直接相连的 8 条边，还会影响以 `c` 为侧翼的 4 条对角边。由于这 4 条对角边的所有端点都恰好落在 `c` 的 8 个几何邻域内，D\* Lite 在 `onCellsChanged` 中将 `{c} ∪ 8-neighbors(c)` 全部纳入 `affected` 集合更新 `rhs`，即可 100% 完备覆盖所有边权变化。
 
@@ -128,7 +131,7 @@ npm run dev
 # 3. 运行单元测试与 Dijkstra 自动对拍（Vitest）
 npm test
 
-# 4. 运行 5 场景 × 4 算法无头性能基准压测（打印 Markdown 表并导出 benchmarks/results.csv）
+# 4. 运行 5 场景 × 5 算法无头性能基准压测（打印 Markdown 表并导出 benchmarks/results.csv）
 npm run bench
 
 # 5. TypeScript 严格类型检查与生产构建（输出至 dist/）
@@ -140,7 +143,7 @@ npm run build
 ## 五、测试验证与基准实验结果
 
 ### 1. 自动化单元测试与对拍（`npm test`）
-全部 4 个测试文件、12 组测试套件 **100% 通过**：
+全部 5 个测试文件、23 个用例 **100% 通过**：
 - `tests/heap.test.ts`：5,000 次随机 `pushOrUpdate` / `remove` / `pop` / `clear` 操作与暴力参考集逐次比对完全一致。
 - `tests/grid.test.ts`：验证 8 邻域防穿角对称性、多源 BFS 膨胀翻转集合、`RGBA` 灰度阈值转栅格、Supercover LOS 防切角平滑。
 - `tests/kdtree.test.ts`：1,500 个随机点上执行 **1,000 次最近邻 + 500 次半径查询**与暴力扫描 100% 一致（节点访问量减少 > 85%），并验证 Informed RRT\* 连续路径规划、动态障碍重规划与无解封锁安全性。
@@ -148,10 +151,13 @@ npm run build
   - **100 张 50×50 随机静态图**（障碍率 15%–35%）：A\*、JPS、D\* Lite 路径总代价与 Dijkstra 差值全部 $< 10^{-6}$。
   - **15 组 36×36 动态地图 × 30 步（共 450 帧）**：智能体移动过程中周期性随机增删 1–5 处障碍，D\* Lite 与 JPS 每步剩余路径代价均与实时重跑的 Dijkstra 真值差值 $< 10^{-6}$。
   - **极端边界用例**：起点=终点、终点完全封死后又开缺口恢复、智能体中途被完全围困，全部安全返回 `NO_PATH` 且无死循环。
+- `tests/regression.test.ts`：D\* Lite 在界面各启发式选项下与 Dijkstra 对拍、面板指标口径、巡逻障碍占格、画笔补线与平面图导入。
 
 ### 2. 无头基准压测实测数据（`npm run bench`，5 算法 × 5 场景）
 
 以下为本机实测输出（启发式统一为 Octile，无 Tie-breaking，步长上限 45 Tick）：
+
+> 注意：表中耗时是旧口径，D\* Lite 没有计入路径提取与平滑，而 A\*、JPS 计入了。口径现已统一，请重新运行 `npm run bench` 更新本表及第六节的提速倍数。
 
 | Scenario | Grid | Algorithm | Init (ms) | Init Exp. | Avg Replan (ms) | Avg Replan Exp. | Total Exp. | Ops / Visits |
 | :--- | :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -194,7 +200,7 @@ npm run build
 3. **JPS 的惊人威力与前提限制**：
    在等权网格（uniform-cost grid）下，JPS 几乎在所有场景都以极少的堆操作和跳点扩展完成求解（例如 100×100 开放图仅扩展 9 个跳点）；但 JPS **无法直接处理非均匀边权（如泥地/拥堵热力代价）**，而 Dijkstra / A\* / D\* Lite 天然支持任意正边权。
 4. **已知局限与后续改进**：
-   - 当前为 2D 离散栅格空间，尚未集成连续空间采样规划器（如 RRT\* + KD-Tree）与机器人运动学曲率约束（Dubins / Reeds-Shepp 曲线）。
+   - 尚未加入机器人运动学曲率约束（Dubins / Reeds-Shepp 曲线）。
    - 当 C-Space 膨胀半径增大到直接覆盖当前智能体或目标格时，系统会如实判定 `NO_PATH`，后续可增加“自动将起终点推离障碍边缘”的辅助选项。
 
 ---
@@ -209,7 +215,7 @@ npm run build
   3. 审查算法边界、分析实测压测数据中的异常点并主导多轮修正。
 - **验证方法及结果**：
   - 使用 `npm test` 执行 5,000 次索引堆随机对拍、100 张 50×50 随机静态图对拍、450 步动态地图逐帧对拍及极端边界用例，9/9 套件全部通过；
-  - 使用 `npm run bench` 输出 5 场景 × 4 算法量化基准数据并复核路径代价与耗时；
+  - 使用 `npm run bench` 输出 5 场景 × 5 算法量化基准数据并复核路径代价与耗时；
   - 使用 `npm run build` 验证 TypeScript 严格模式零报错及生产包构建。
 - **代表性协作与纠错案例**：
   1. **U 型陷阱压测暴露的“懒更新计数与算法边界”问题**：初版测试曾假设 D\* Lite 在 U 型陷阱单次封口时的单轮扩展数必然低于 A\*，实际运行对拍测试报错（`863 vs 660`）。排查后定位到两个根因：一是 D\* Lite 将 `km` 偏移引起的堆键懒更新误计入了节点扩展数；二是在单次大规模截断目标侧通道时，D\* Lite 确实存在“先抬升再下降”的两阶段开销。据此修正了扩展数统计口径（严格区分 `heapOps` 与状态扩展），并在测试和文档中改为对大尺寸局部扰动场景与单次大截断场景分别验证和解释。

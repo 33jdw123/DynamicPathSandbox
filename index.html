@@ -68,12 +68,12 @@
 
         <div class="tool-group">
           <span class="tool-label">启发式</span>
-          <select id="heuristic-select">
+          <select id="heuristic-select" title="Manhattan 在 8 邻域下会高估，A* 和 JPS 不再保证最短；D* Lite 需要一致启发式，选它时仍用 Octile">
             <option value="octile">Octile (8邻域最优)</option>
             <option value="euclidean">Euclidean (欧氏)</option>
             <option value="manhattan">Manhattan (曼哈顿)</option>
           </select>
-          <label class="check-pill" title="启用 h*(1+1e-4) 打破等权平局，收缩搜索面积">
+          <label class="check-pill" title="启用 h*(1+1e-4) 打破等权平局，收缩搜索面积（只对 A* 和 JPS 生效，D* Lite 需要一致启发式）">
             <input id="tie-break-check" type="checkbox" />
             Tie-breaking
           </label>

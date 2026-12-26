@@ -7,7 +7,7 @@ function main(): void {
 
   console.log('\n### DynamicPathSandbox Headless Benchmark Results\n');
   console.log(
-    '| Scenario | Grid | Algorithm | Init (ms) | Init Exp. | Avg Replan (ms) | Avg Replan Exp. | Total Exp. | Ops / Visits | Path Cost |'
+    '| Scenario | Grid | Algorithm | Init (ms) | Init Exp. | Avg Replan (ms) | Avg Replan Exp. | Total Exp. | Ops / Visits | Remaining Cost |'
   );
   console.log('| :--- | :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
 
@@ -18,7 +18,7 @@ function main(): void {
   }
 
   const csvHeader =
-    'scenario,grid,algorithm,initial_ms,initial_expanded,avg_replan_ms,avg_replan_expanded,total_expanded,ops_or_visits,path_cost';
+    'scenario,grid,algorithm,initial_ms,initial_expanded,avg_replan_ms,avg_replan_expanded,total_expanded,ops_or_visits,remaining_cost';
   const csvLines = rows.map((r) =>
     [
       `"${r.scenario}"`,
